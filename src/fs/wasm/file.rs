@@ -414,46 +414,37 @@ impl File {
 // Calling `.close()` here would invalidate the handle for all other
 // `File` objects sharing it.
 
+/// Max bytes moved by one `poll_read` / `poll_write`.
+const CHUNK_SIZE: usize = 1024 * 1024;
+
 impl AsyncRead for File {
     fn poll_read(
         mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
+        _cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        const CHUNK_SIZE: usize = 1024 * 1024;
+        // Cap each call at 1 MiB; a short read is fine, callers loop.
+        // Never return `Pending` after bytes were transferred.
         let n = std::cmp::min(buf.len(), CHUNK_SIZE);
 
         let offset = self.read_to_buf(&mut buf[..n])?;
         self.pos = Some(self.pos.unwrap_or_default() + offset);
-
-        if offset as usize == n && buf.len() > CHUNK_SIZE {
-            // There is more to read, yield to stay responsive.
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        } else {
-            Poll::Ready(Ok(offset as usize))
-        }
+        Poll::Ready(Ok(offset as usize))
     }
 }
 
 impl AsyncWrite for File {
     fn poll_write(
         mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
+        _cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
-        const CHUNK_SIZE: usize = 1024 * 1024;
+        // See `poll_read`: a short write is fine, `Pending` after writing is not.
         let n = std::cmp::min(buf.len(), CHUNK_SIZE);
 
         let offset = self.write_with_buf(&buf[..n])?;
         self.pos = Some(self.pos.unwrap_or_default() + offset);
-
-        if offset as usize == n && buf.len() > CHUNK_SIZE {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        } else {
-            Poll::Ready(Ok(offset as usize))
-        }
+        Poll::Ready(Ok(offset as usize))
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
