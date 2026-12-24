@@ -221,6 +221,53 @@ async fn test_file_read_to_end_big() {
     .await;
 }
 
+// Buffers over the 1 MiB per-call cap: `write_all` / `read_exact` must make
+// progress and round-trip the bytes.
+#[wasm_bindgen_test]
+async fn test_file_write_all_read_exact_large() {
+    run_test("file_write_all_read_exact_large", |base_path| async move {
+        let path = base_path.join("large.bin");
+        let data: Vec<u8> = (0..(5 * 1024 * 1024 / 2))
+            .map(|i| (i % 251) as u8)
+            .collect();
+
+        let mut file = File::create(&path).await.unwrap();
+        file.write_all(&data).await.unwrap();
+        assert_eq!(file.size().unwrap(), data.len() as u64);
+        drop(file);
+
+        let mut file = OpenOptions::new().read(true).open(&path).await.unwrap();
+        let mut out = vec![0; data.len()];
+        file.read_exact(&mut out).await.unwrap();
+        assert!(out == data);
+    })
+    .await;
+}
+
+// `Pending` must mean nothing was written; one call writes at most 1 MiB.
+#[wasm_bindgen_test]
+async fn test_file_poll_write_large_buf_is_ready() {
+    use std::{future::poll_fn, pin::Pin, task::Poll};
+    run_test(
+        "file_poll_write_large_buf_is_ready",
+        |base_path| async move {
+            let mut file = File::create(base_path.join("large.bin")).await.unwrap();
+            let buf = vec![0xAB; 2 * 1024 * 1024];
+            let res = poll_fn(|cx| {
+                Poll::Ready(futures::io::AsyncWrite::poll_write(
+                    Pin::new(&mut file),
+                    cx,
+                    &buf,
+                ))
+            })
+            .await;
+            assert!(matches!(res, Poll::Ready(Ok(n)) if n == 1024 * 1024));
+            assert_eq!(file.size().unwrap(), 1024 * 1024);
+        },
+    )
+    .await;
+}
+
 #[wasm_bindgen_test]
 async fn test_file_remove() {
     run_test("file_remove", |base_path| async move {
